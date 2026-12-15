@@ -25,22 +25,30 @@ export async function withDelegateFallback<T>(make: (d: 'GPU' | 'CPU') => Promis
   }
 }
 
-let landmarkerPromise: Promise<FaceLandmarker> | null = null;
-export function getFaceLandmarker(): Promise<FaceLandmarker> {
-  if (!landmarkerPromise) {
-    landmarkerPromise = (async () => {
+const landmarkers = new Map<string, Promise<FaceLandmarker>>();
+
+/**
+ * Face Landmarker. delegate를 주지 않으면 GPU(실패 시 CPU).
+ * 일부 안드로이드 GPU에서는 오류 없이 빈 결과만 나오는 경우가 있어 'CPU'를 따로 요청할 수 있다.
+ */
+export function getFaceLandmarker(delegate?: 'CPU'): Promise<FaceLandmarker> {
+  const key = delegate ?? 'auto';
+  let p = landmarkers.get(key);
+  if (!p) {
+    p = (async () => {
       const fs = await getVisionFileset();
-      return withDelegateFallback((delegate) =>
+      const make = (d: 'GPU' | 'CPU') =>
         FaceLandmarker.createFromOptions(fs, {
-          baseOptions: { modelAssetPath: FACE_LANDMARKER_URL, delegate },
+          baseOptions: { modelAssetPath: FACE_LANDMARKER_URL, delegate: d },
           runningMode: 'IMAGE',
           numFaces: 10,
-          minFaceDetectionConfidence: 0.4,
-          minFacePresenceConfidence: 0.4,
-        }),
-      );
+          minFaceDetectionConfidence: 0.3,
+          minFacePresenceConfidence: 0.3,
+        });
+      return delegate ? make(delegate) : withDelegateFallback(make);
     })();
-    landmarkerPromise.catch(() => (landmarkerPromise = null));
+    p.catch(() => landmarkers.delete(key));
+    landmarkers.set(key, p);
   }
-  return landmarkerPromise;
+  return p;
 }

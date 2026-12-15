@@ -82,22 +82,62 @@ function cropToCanvas(src: HTMLCanvasElement, crop: { x: number; y: number; side
   return c;
 }
 
-async function landmarksOn(canvas: HTMLCanvasElement): Promise<Pt[][]> {
-  const lmk = await getFaceLandmarker();
+async function landmarksOn(canvas: HTMLCanvasElement, delegate?: 'CPU'): Promise<Pt[][]> {
+  const lmk = await getFaceLandmarker(delegate);
   const res = lmk.detect(canvas);
   return res.faceLandmarks.map((pts) => pts.map((p) => ({ x: p.x * canvas.width, y: p.y * canvas.height })));
 }
 
-/** 전체 사진에서 얼굴 검출(긴 변 1280으로 축소해 실행) */
+/** 사진을 축소/확대하고 사방에 여백(pad, 짧은 변 대비)을 붙인 캔버스. 좌표 변환 정보 포함 */
+function prepCanvas(src: HTMLCanvasElement, longSide: number, pad: number) {
+  const k = longSide / Math.max(src.width, src.height);
+  const w = Math.round(src.width * k), h = Math.round(src.height * k);
+  const p = Math.round(Math.max(w, h) * pad);
+  const c = makeCanvas(w + 2 * p, h + 2 * p);
+  const g = c.getContext('2d')!;
+  if (p) {
+    // 여백은 사진 가장자리 색을 흐리게 늘려 채움(증명사진 단색 배경과 자연스럽게 이어짐)
+    g.filter = 'blur(12px)';
+    g.drawImage(src, -p * 0.5, -p * 0.5, w + p * 3, h + p * 3);
+    g.filter = 'none';
+  }
+  g.drawImage(src, p, p, w, h);
+  return { c, k, p };
+}
+
+/**
+ * 전체 사진에서 얼굴 검출. 실패하면 방식을 바꿔 재시도한다.
+ * 1) 긴 변 1280(작은 사진은 최소 640으로 확대)
+ * 2) 사방 여백 40% — 증명사진처럼 얼굴이 화면을 꽉 채우거나 가장자리에 닿은 경우
+ * 3) 여백 80% + 작은 크기 — 얼굴이 아주 큰 경우
+ * 4) CPU로 2) 다시 — 일부 기기 GPU에서 결과가 비는 경우
+ */
 export async function detectFaces(src: HTMLCanvasElement): Promise<FaceInfo[]> {
-  const k = Math.min(1, 1280 / Math.max(src.width, src.height));
-  const c = makeCanvas(Math.round(src.width * k), Math.round(src.height * k));
-  c.getContext('2d')!.drawImage(src, 0, 0, c.width, c.height);
-  const faces = await landmarksOn(c);
-  return faces
-    .map((pts) => pts.map((p) => ({ x: p.x / k, y: p.y / k })))
-    .map((landmarks) => ({ landmarks, box: boxFromLandmarks(landmarks) }))
-    .sort((a, b) => b.box.w * b.box.h - a.box.w * a.box.h);
+  const long = Math.max(src.width, src.height);
+  const base = Math.min(1280, Math.max(640, long));
+  const attempts: { longSide: number; pad: number; delegate?: 'CPU' }[] = [
+    { longSide: base, pad: 0 },
+    { longSide: Math.min(base, 960), pad: 0.4 },
+    { longSide: 640, pad: 0.8 },
+    { longSide: Math.min(base, 960), pad: 0.4, delegate: 'CPU' },
+  ];
+  for (const a of attempts) {
+    let faces: Pt[][] = [];
+    try {
+      const { c, k, p } = prepCanvas(src, a.longSide, a.pad);
+      faces = (await landmarksOn(c, a.delegate)).map((pts) => pts.map((q) => ({ x: (q.x - p) / k, y: (q.y - p) / k })));
+    } catch (e) {
+      console.warn('얼굴 검출 시도 실패', a, e);
+      continue;
+    }
+    if (faces.length) {
+      console.info('얼굴 검출 성공', a);
+      return faces
+        .map((landmarks) => ({ landmarks, box: boxFromLandmarks(landmarks) }))
+        .sort((x, y) => y.box.w * y.box.h - x.box.w * x.box.h);
+    }
+  }
+  return [];
 }
 
 /** 선택한 얼굴 주변(박스 2배)을 고해상도로 잘라 랜드마크를 다시 구해 정밀도를 높인다 */
