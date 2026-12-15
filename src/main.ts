@@ -99,6 +99,7 @@ async function handleFile(file: File) {
     els.host.classList.add('on');
     editor.setImage(src);
     els.panel.setAttribute('aria-disabled', 'false');
+    enterEditorHistory();
     els.download.disabled = true;
 
     await ensureModel();
@@ -236,6 +237,39 @@ els.download.addEventListener('click', async () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   status('다운로드 완료', null);
+});
+
+// ───────── 뒤로 가기 ─────────
+// 편집 화면에 들어갈 때 기록을 하나 쌓아 두면, 휴대폰 뒤로 가기가 사이트를 나가는 대신
+// (1) 얼굴 선택 창을 닫고 (2) 처음 화면으로 돌아간다.
+function enterEditorHistory() {
+  if (history.state?.screen !== 'editor') history.pushState({ screen: 'editor' }, '');
+}
+
+function showUploadScreen() {
+  session = null;
+  els.host.classList.remove('on');
+  els.drop.hidden = false;
+  els.panel.setAttribute('aria-disabled', 'true');
+  els.download.disabled = true;
+  els.reface.hidden = true;
+  status('사진을 올려 주세요', null);
+}
+
+window.addEventListener('popstate', () => {
+  const modalCancel = document.querySelector<HTMLButtonElement>('.modal [data-cancel]');
+  if (modalCancel) {
+    modalCancel.click(); // 얼굴 선택 창만 닫고 편집 화면에 머문다
+    history.pushState({ screen: 'editor' }, '');
+    return;
+  }
+  if (!session) return;
+  if (busy) { history.pushState({ screen: 'editor' }, ''); return; } // 처리 중에는 화면 유지
+  if (editor.history.canUndo && !confirm('브러시로 고친 내용이 사라집니다. 처음 화면으로 돌아갈까요?')) {
+    history.pushState({ screen: 'editor' }, '');
+    return;
+  }
+  showUploadScreen();
 });
 
 syncSize(); syncHard();
