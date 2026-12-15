@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <link rel="icon" href="data:," />
+  <title>얼굴 누끼 — 브라우저에서만 처리</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">얼굴 누끼 <small>사진은 서버로 전송되지 않습니다</small></div>
+    <label class="model">
+      <span>모델</span>
+      <select id="model"></select>
+    </label>
+    <div class="status" id="status">
+      <span id="status-text">사진을 올려 주세요</span>
+      <div class="progress" id="progress" hidden><div id="progress-bar"></div></div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="stage" id="stage">
+      <div class="drop" id="drop">
+        <div class="drop-inner">
+          <div class="drop-icon">⬆</div>
+          <p><strong>사진을 끌어다 놓거나</strong></p>
+          <label class="btn primary">파일 선택<input type="file" id="file" accept="image/*" hidden /></label>
+          <p class="hint">JPG · PNG · WebP · HEIC(브라우저 지원 시)</p>
+        </div>
+      </div>
+      <div class="editor-host" id="editor-host"></div>
+    </section>
+
+    <aside class="panel" id="panel" aria-disabled="true">
+      <div class="group">
+        <h3>브러시</h3>
+        <div class="seg" role="radiogroup">
+          <button class="seg-btn active" data-mode="erase" title="E">지우기</button>
+          <button class="seg-btn" data-mode="restore" title="R">복원</button>
+        </div>
+        <label class="row">크기 <output id="size-out">30</output>px
+          <input type="range" id="size" min="2" max="100" value="30" /></label>
+        <label class="row">경도 <output id="hard-out">80</output>%
+          <input type="range" id="hard" min="0" max="100" value="80" /></label>
+        <div class="btns">
+          <button class="btn" id="undo" title="Ctrl+Z" disabled>↶ 실행 취소</button>
+          <button class="btn" id="redo" title="Ctrl+Shift+Z" disabled>↷ 다시 실행</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <h3>보기</h3>
+        <div class="seg">
+          <button class="seg-btn active" data-view="checker">체커보드</button>
+          <button class="seg-btn" data-view="red">빨간 오버레이</button>
+          <button class="seg-btn" data-view="mask">흑백 마스크</button>
+        </div>
+        <label class="row check"><input type="checkbox" id="compare" /> 원본 | 결과 비교</label>
+        <input type="range" id="compare-pos" min="0" max="100" value="50" disabled />
+        <div class="btns">
+          <button class="btn" id="fit">화면 맞춤</button>
+          <button class="btn" id="one">100%</button>
+          <span class="zoom" id="zoom">–</span>
+        </div>
+      </div>
+
+      <div class="group">
+        <h3>자동 마스크</h3>
+        <label class="row">턱선 위치 <output id="jaw-out">0</output>%
+          <input type="range" id="jaw" min="-10" max="10" step="0.5" value="0" /></label>
+        <div class="btns">
+          <button class="btn" id="reanalyze">재분석</button>
+          <button class="btn" id="reface" hidden>얼굴 다시 선택</button>
+        </div>
+        <button class="btn ghost" id="reset-edits">브러시 수정 모두 지우기</button>
+        <p class="hint">재분석·턱선 조정을 해도 브러시로 고친 부분은 유지됩니다.</p>
+      </div>
+
+      <div class="group">
+        <button class="btn primary wide" id="download" disabled>투명 PNG 다운로드</button>
+        <label class="btn ghost wide">다른 사진<input type="file" id="file2" accept="image/*" hidden /></label>
+      </div>
+
+      <details class="help">
+        <summary>단축키</summary>
+        <ul>
+          <li><kbd>Ctrl/⌘</kbd>+<kbd>Z</kbd> 실행 취소 · <kbd>Shift</kbd> 함께 다시 실행</li>
+          <li><kbd>Space</kbd>+드래그 이동 · 휠 확대/축소</li>
+          <li><kbd>E</kbd> 지우기 · <kbd>R</kbd> 복원 · <kbd>[</kbd> <kbd>]</kbd> 크기</li>
+          <li>터치: 두 손가락 핀치/이동. 펜을 쓰면 손가락은 이동 전용</li>
+        </ul>
+      </details>
+    </aside>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

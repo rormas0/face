@@ -1,0 +1,237 @@
+import { MODELS, getModel } from './models/registry';
+import type { SegModel } from './models/types';
+import { Editor, type ViewMode, type BrushMode } from './editor/editor';
+import { detectFaces, loadImageFile, refineFace, segmentFace, type SegOutput } from './core/pipeline';
+import { buildAlpha, defringe, DEFAULT_POST } from './core/postprocess';
+import { exportPng } from './core/export';
+import { pickFace } from './ui/facePicker';
+import type { FaceInfo } from './core/face';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+const els = {
+  model: $<HTMLSelectElement>('model'),
+  status: $('status-text'),
+  progress: $('progress'),
+  bar: $('progress-bar'),
+  drop: $('drop'),
+  stage: $('stage'),
+  host: $('editor-host'),
+  panel: $('panel'),
+  size: $<HTMLInputElement>('size'), sizeOut: $('size-out'),
+  hard: $<HTMLInputElement>('hard'), hardOut: $('hard-out'),
+  jaw: $<HTMLInputElement>('jaw'), jawOut: $('jaw-out'),
+  undo: $<HTMLButtonElement>('undo'), redo: $<HTMLButtonElement>('redo'),
+  compare: $<HTMLInputElement>('compare'), comparePos: $<HTMLInputElement>('compare-pos'),
+  download: $<HTMLButtonElement>('download'),
+  zoom: $('zoom'),
+  reface: $<HTMLButtonElement>('reface'),
+};
+
+const editor = new Editor(els.host);
+
+interface Session {
+  src: HTMLCanvasElement;
+  name: string;
+  faces: FaceInfo[];
+  face: FaceInfo | null;
+  seg: SegOutput | null;
+  segModelId: string | null;
+}
+let session: Session | null = null;
+let model: SegModel = MODELS[0];
+let busy = false;
+
+// ───────── 상태 표시 ─────────
+function status(msg: string, ratio?: number | null) {
+  els.status.textContent = msg;
+  if (ratio === null || ratio === undefined) {
+    els.progress.hidden = ratio === null;
+    els.progress.classList.toggle('indeterminate', ratio === undefined);
+    els.bar.style.width = '';
+  } else {
+    els.progress.hidden = false;
+    els.progress.classList.remove('indeterminate');
+    els.bar.style.width = `${Math.round(ratio * 100)}%`;
+  }
+}
+const idle = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+
+// ───────── 모델 선택 ─────────
+for (const m of MODELS) els.model.add(new Option(m.name, m.id));
+const savedModel = localStorage.getItem('face-cutout-model');
+if (savedModel) { model = getModel(savedModel); els.model.value = model.id; }
+els.model.addEventListener('change', async () => {
+  model = getModel(els.model.value);
+  try { localStorage.setItem('face-cutout-model', model.id); } catch { /* 무시 */ }
+  if (session?.face) await runSegmentation();
+});
+
+async function ensureModel() {
+  await model.load((p) => status(p.message, p.ratio));
+}
+
+// ───────── 업로드 ─────────
+function bindFile(input: HTMLInputElement) {
+  input.addEventListener('change', () => { const f = input.files?.[0]; if (f) handleFile(f); input.value = ''; });
+}
+bindFile($<HTMLInputElement>('file'));
+bindFile($<HTMLInputElement>('file2'));
+['dragenter', 'dragover'].forEach((t) => els.stage.addEventListener(t, (e) => { e.preventDefault(); els.stage.classList.add('dragging'); }));
+['dragleave', 'drop'].forEach((t) => els.stage.addEventListener(t, (e) => { e.preventDefault(); els.stage.classList.remove('dragging'); }));
+els.stage.addEventListener('drop', (e) => {
+  const f = [...((e as DragEvent).dataTransfer?.files ?? [])].find((x) => x.type.startsWith('image/'));
+  if (f) handleFile(f);
+});
+window.addEventListener('paste', (e) => {
+  const f = [...(e.clipboardData?.files ?? [])].find((x) => x.type.startsWith('image/'));
+  if (f) handleFile(f);
+});
+
+async function handleFile(file: File) {
+  if (busy) return;
+  busy = true;
+  try {
+    status('사진 여는 중…', undefined);
+    const src = await loadImageFile(file);
+    session = { src, name: file.name.replace(/\.[^.]+$/, ''), faces: [], face: null, seg: null, segModelId: null };
+    els.drop.hidden = true;
+    els.host.classList.add('on');
+    editor.setImage(src);
+    els.panel.setAttribute('aria-disabled', 'false');
+    els.download.disabled = true;
+
+    await ensureModel();
+    status('얼굴 찾는 중…', undefined);
+    await idle();
+    session.faces = await detectFaces(src);
+    if (session.faces.length === 0) {
+      status('얼굴을 찾지 못했습니다. 얼굴이 잘 보이는 사진(정면~측면 60° 이내)을 올려 주세요.', null);
+      return;
+    }
+    els.reface.hidden = session.faces.length < 2;
+    busy = false;
+    await chooseFace();
+  } catch (err) {
+    console.error(err);
+    status(`오류: ${(err as Error).message ?? err}. 네트워크(모델 다운로드)와 브라우저 지원을 확인해 주세요.`, null);
+  } finally {
+    busy = false;
+  }
+}
+
+async function chooseFace() {
+  if (!session) return;
+  let idx = 0;
+  if (session.faces.length > 1) {
+    status(`얼굴 ${session.faces.length}개 — 하나를 선택해 주세요`, null);
+    const pick = await pickFace(session.src, session.faces);
+    if (pick === null) { status('얼굴 선택이 취소되었습니다. "얼굴 다시 선택"으로 고를 수 있습니다.', null); return; }
+    idx = pick;
+  }
+  busy = true;
+  try {
+    status('랜드마크 정밀화 중…', undefined);
+    await idle();
+    session.face = await refineFace(session.src, session.faces[idx]);
+  } finally { busy = false; }
+  await runSegmentation();
+}
+
+// ───────── 분석 ─────────
+async function runSegmentation() {
+  if (!session?.face || busy) return;
+  busy = true;
+  try {
+    await ensureModel();
+    status(`${model.name} 분석 중…`, undefined);
+    await idle();
+    const t0 = performance.now();
+    session.seg = await segmentFace(model, session.src, session.face);
+    session.segModelId = model.id;
+    if (session.seg.missing.length) console.warn('모델에 없는 라벨:', session.seg.missing);
+    await applyPost();
+    status(`완료 (${model.name}, ${Math.round(performance.now() - t0)}ms, 크롭 ${session.seg.scale}배). 브러시로 다듬을 수 있습니다.`, null);
+    els.download.disabled = false;
+  } catch (err) {
+    console.error(err);
+    status(`분석 실패: ${(err as Error).message ?? err}`, null);
+  } finally { busy = false; }
+}
+
+/** 캐시된 모델 출력으로 후처리만 다시(턱선 슬라이더용, 빠름) */
+async function applyPost() {
+  if (!session?.seg || !session.face) return;
+  const { roi, groups } = session.seg;
+  const m = getModel(session.segModelId ?? model.id);
+  const alpha = buildAlpha(groups, roi, session.face, m.recipe, { ...DEFAULT_POST, jawOffset: Number(els.jaw.value) / 100 });
+  const rgba = session.src.getContext('2d', { willReadFrequently: true })!.getImageData(roi.x, roi.y, roi.w, roi.h).data;
+  editor.setAuto(roi, alpha, defringe(rgba, alpha, roi.w, roi.h));
+}
+
+let jawTimer = 0;
+els.jaw.addEventListener('input', () => {
+  els.jawOut.textContent = (Number(els.jaw.value) > 0 ? '+' : '') + els.jaw.value;
+  clearTimeout(jawTimer);
+  jawTimer = window.setTimeout(() => { if (!busy) applyPost(); }, 120);
+});
+$('reanalyze').addEventListener('click', () => runSegmentation());
+els.reface.addEventListener('click', () => chooseFace());
+$('reset-edits').addEventListener('click', () => editor.resetEdits());
+
+// ───────── 브러시/보기 ─────────
+function setMode(m: BrushMode) {
+  editor.brush.mode = m;
+  document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === m));
+  editor.requestDraw();
+}
+document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode as BrushMode)));
+document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((b) => b.addEventListener('click', () => {
+  editor.setViewMode(b.dataset.view as ViewMode);
+  document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((x) => x.classList.toggle('active', x === b));
+}));
+const syncSize = () => { editor.brush.size = Number(els.size.value); els.sizeOut.textContent = els.size.value; editor.requestDraw(); };
+const syncHard = () => { editor.brush.hardness = Number(els.hard.value) / 100; els.hardOut.textContent = els.hard.value; editor.requestDraw(); };
+els.size.addEventListener('input', syncSize);
+els.hard.addEventListener('input', syncHard);
+els.undo.addEventListener('click', () => editor.undo());
+els.redo.addEventListener('click', () => editor.redo());
+$('fit').addEventListener('click', () => editor.fit());
+$('one').addEventListener('click', () => editor.actualSize());
+els.compare.addEventListener('change', () => { els.comparePos.disabled = !els.compare.checked; editor.setCompare(els.compare.checked, Number(els.comparePos.value) / 100); });
+els.comparePos.addEventListener('input', () => editor.setCompare(els.compare.checked, Number(els.comparePos.value) / 100));
+els.host.addEventListener('comparechange', (e) => { els.comparePos.value = String(Math.round((e as CustomEvent).detail * 100)); });
+
+editor.onState = (s) => {
+  els.undo.disabled = !s.canUndo;
+  els.redo.disabled = !s.canRedo;
+  els.zoom.textContent = `${Math.round(s.scale * 100)}%`;
+};
+
+window.addEventListener('keydown', (e) => {
+  const t = e.target as HTMLElement;
+  if (t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'text') return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'e' || e.key === 'E') setMode('erase');
+  else if (e.key === 'r' || e.key === 'R') setMode('restore');
+  else if (e.key === '[') { els.size.value = String(Math.max(2, Number(els.size.value) - (Number(els.size.value) > 20 ? 5 : 1))); syncSize(); }
+  else if (e.key === ']') { els.size.value = String(Math.min(100, Number(els.size.value) + (Number(els.size.value) >= 20 ? 5 : 1))); syncSize(); }
+});
+
+// ───────── 다운로드 ─────────
+els.download.addEventListener('click', async () => {
+  if (!session) return;
+  status('PNG 만드는 중…', undefined);
+  await idle();
+  const blob = await exportPng(editor);
+  if (!blob) { status('남은 영역이 없습니다. 복원 브러시로 되살려 주세요.', null); return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${session.name}_face.png`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  status('다운로드 완료', null);
+});
+
+syncSize(); syncHard();
+status('사진을 올려 주세요', null);

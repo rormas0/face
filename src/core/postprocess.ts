@@ -1,0 +1,130 @@
+import type { MaskRecipe } from '../models/types';
+import { normLabel } from '../models/types';
+import type { LabelMaps } from '../models/types';
+import { boxBlur, clamp01, erode, feather, fillHoles, keepOneComponent, type Rect } from './maskOps';
+import { earBand, LM, neckZonePolygon, ovalPolygon, type FaceInfo } from './face';
+import { rasterizePolygon } from './raster';
+
+/** 레시피에 따라 라벨 맵을 그룹(core/hair/extraSkin)으로 합친다. 이름으로 매칭. */
+export interface Groups { core: Float32Array; hair: Float32Array; extraSkin?: Float32Array }
+
+export function groupLabels(maps: LabelMaps, recipe: MaskRecipe, n: number): { groups: Groups; missing: string[] } {
+  const byName = new Map<string, Float32Array>();
+  for (const k of Object.keys(maps)) byName.set(normLabel(k), maps[k]);
+  const missing: string[] = [];
+  const sum = (names: string[]) => {
+    const out = new Float32Array(n);
+    for (const nm of names) {
+      const m = byName.get(normLabel(nm));
+      if (!m) { missing.push(nm); continue; }
+      for (let i = 0; i < n; i++) out[i] += m[i];
+    }
+    for (let i = 0; i < n; i++) if (out[i] > 1) out[i] = 1;
+    return out;
+  };
+  const groups: Groups = { core: sum(recipe.core), hair: sum(recipe.hair) };
+  if (recipe.extraSkin) groups.extraSkin = sum(recipe.extraSkin);
+  return { groups, missing };
+}
+
+export interface PostParams {
+  jawOffset: number; // -0.1..0.1 (슬라이더)
+  erodePx: number; // 1
+  featherPx: number; // 2~3
+  maxHoleFrac: number; // 작은 구멍 기준(전경 면적 대비)
+}
+export const DEFAULT_POST: PostParams = { jawOffset: 0, erodePx: 1, featherPx: 2.5, maxHoleFrac: 0.03 };
+
+/**
+ * ROI(원본 해상도) 그룹 확률 → 최종 자동 알파.
+ * 1) 레시피 결합 + (모델 A) 얼굴 윤곽/귀 높이 규칙 + 턱선 아래 피부 제거
+ * 2) 코끝을 포함한 연결 덩어리 하나만 유지
+ * 3) 작은 구멍/얼굴 윤곽 안 구멍 메우기
+ * 4) 1px 침식 → 2~3px 페더링
+ * 5) 페더링으로 턱 아래로 번진 알파를 턱선 곡선으로 다시 잘라 목 0px 보장
+ */
+export function buildAlpha(groups: Groups, roi: Rect, face: FaceInfo, recipe: MaskRecipe, p: PostParams): Float32Array {
+  const { w, h } = roi, n = w * h;
+  const lm = face.landmarks;
+  const jaw = p.jawOffset + recipe.jawBias;
+  const oval = rasterizePolygon(ovalPolygon(lm, jaw), roi);
+  const zone = rasterizePolygon(neckZonePolygon(lm, jaw), roi);
+  const { core, hair, extraSkin } = groups;
+
+  const a0 = new Float32Array(n);
+  if (recipe.geometricSkinRules) {
+    const eb = earBand(lm);
+    const f = eb.frame;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const dx = roi.x + x + 0.5 - f.o.x, dy = roi.y + y + 0.5 - f.o.y;
+      const u = dx * f.right.x + dy * f.right.y, v = dx * f.down.x + dy * f.down.y;
+      const ear = v >= eb.top && v <= eb.bottom && Math.abs(u) <= eb.maxU ? 1 : 0;
+      const keep = Math.max(oval[i], ear);
+      const skin = clamp01(core[i] + (extraSkin ? extraSkin[i] : 0));
+      // 윤곽 안 or 귀 밴드: 얼굴/몸 피부 모두. 귀 위쪽(이마/관자놀이): 얼굴 피부만. 그 외(목/어깨): 제외
+      let s = skin * keep + (v < eb.top ? core[i] * (1 - keep) : 0);
+      s *= 1 - zone[i];
+      a0[i] = clamp01(s + hair[i]);
+    }
+  } else {
+    for (let i = 0; i < n; i++) a0[i] = clamp01(core[i] * (1 - zone[i]) + hair[i]);
+  }
+
+  const nose = lm[LM.noseTip];
+  const a1 = keepOneComponent(a0, w, h, { x: nose.x - roi.x, y: nose.y - roi.y });
+  const a2 = fillHoles(a1, w, h, p.maxHoleFrac, oval);
+
+  // 침식: 머리카락 가는 가닥은 완전히 깎지 않도록 원래 알파의 70%까지는 보존
+  const a3 = erode(a2, w, h, p.erodePx);
+  for (let i = 0; i < n; i++) if (hair[i] > 0.5) a3[i] = Math.max(a3[i], a2[i] * 0.7);
+  const a4 = feather(a3, w, h, p.featherPx);
+
+  for (let i = 0; i < n; i++) {
+    const hs = clamp01((hair[i] - 0.3) / 0.4);
+    let v = a4[i] * (1 - zone[i] * (1 - hs));
+    if (v < 1 / 255) v = 0;
+    a4[i] = v > 1 ? 1 : v;
+  }
+  return a4;
+}
+
+/**
+ * 가장자리 색 번짐 보정(color decontamination).
+ * 경계 픽셀 C = a·F + (1-a)·B 에서 주변 배경색 B를 추정해 F를 풀고,
+ * 알파가 낮은 곳은 안쪽 전경색 평균으로 대체 → 배경색 테두리 제거.
+ * 반환: 보정된 RGBA(알파 채널은 원본 그대로, 사용하지 않음)
+ */
+export function defringe(rgba: Uint8ClampedArray, alpha: Float32Array, w: number, h: number): Uint8ClampedArray {
+  const n = w * h;
+  const out = new Uint8ClampedArray(rgba);
+  const fg = new Float32Array(n), bg = new Float32Array(n);
+  let any = false;
+  for (let i = 0; i < n; i++) {
+    if (alpha[i] > 0.95) fg[i] = 1;
+    if (alpha[i] < 0.05) bg[i] = 1;
+    if (alpha[i] > 0.004 && alpha[i] < 0.98) any = true;
+  }
+  if (!any) return out;
+  const R = 3;
+  const blur3 = (a: Float32Array) => boxBlur(boxBlur(boxBlur(a, w, h, R), w, h, R), w, h, R);
+  const fgW = blur3(fg), bgW = blur3(bg);
+  const fgC: Float32Array[] = [], bgC: Float32Array[] = [];
+  for (let c = 0; c < 3; c++) {
+    const tf = new Float32Array(n), tb = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const v = rgba[i * 4 + c]; tf[i] = v * fg[i]; tb[i] = v * bg[i]; }
+    fgC.push(blur3(tf)); bgC.push(blur3(tb));
+  }
+  for (let i = 0; i < n; i++) {
+    const a = alpha[i];
+    if (a <= 0.004 || a >= 0.98) continue;
+    const wgt = a <= 0.15 ? 0 : a >= 0.85 ? 1 : ((a - 0.15) / 0.7) ** 2 * (3 - 2 * ((a - 0.15) / 0.7));
+    for (let c = 0; c < 3; c++) {
+      const C = rgba[i * 4 + c];
+      const Fb = fgW[i] > 1e-3 ? fgC[c][i] / fgW[i] : C;
+      const Fs = bgW[i] > 1e-3 ? Math.min(255, Math.max(0, (C - (1 - a) * (bgC[c][i] / bgW[i])) / a)) : C;
+      out[i * 4 + c] = Fb * (1 - wgt) + Fs * wgt;
+    }
+  }
+  return out;
+}
