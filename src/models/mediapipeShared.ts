@@ -15,8 +15,13 @@ export function getVisionFileset() {
   return filesetPromise;
 }
 
-/** GPU 위임이 안 되는 기기(일부 모바일)를 위해 CPU로 자동 재시도 */
+/**
+ * 기본은 CPU. 일부 안드로이드(갤럭시 등) GPU에서는 오류 없이 틀린 좌표·빈 마스크가 나와서
+ * 사진 한 장 처리에는 CPU가 더 안전하다. 주소 뒤에 ?gpu 를 붙이면 GPU를 먼저 시도한다.
+ */
 export async function withDelegateFallback<T>(make: (d: 'GPU' | 'CPU') => Promise<T>): Promise<T> {
+  const preferGpu = typeof location !== 'undefined' && new URLSearchParams(location.search).has('gpu');
+  if (!preferGpu) return make('CPU');
   try {
     return await make('GPU');
   } catch (e) {
@@ -28,7 +33,7 @@ export async function withDelegateFallback<T>(make: (d: 'GPU' | 'CPU') => Promis
 const landmarkers = new Map<string, Promise<FaceLandmarker>>();
 
 /**
- * Face Landmarker. delegate를 주지 않으면 GPU(실패 시 CPU).
+ * Face Landmarker. delegate를 주지 않으면 기본 설정(CPU, ?gpu면 GPU 우선).
  * 일부 안드로이드 GPU에서는 오류 없이 빈 결과만 나오는 경우가 있어 'CPU'를 따로 요청할 수 있다.
  */
 export function getFaceLandmarker(delegate?: 'CPU'): Promise<FaceLandmarker> {

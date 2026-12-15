@@ -218,3 +218,21 @@ describe('브러시 / 실행 취소', () => {
     expect(edit).toEqual(snap);
   });
 });
+
+import { dedupeFaces, isPlausibleFace } from '../src/core/pipeline';
+describe('얼굴 검출 결과 검증', () => {
+  const mk = (x: number, y: number, s: number) => {
+    const lm = [{ x, y }, { x: x + s, y: y + s * 1.3 }];
+    return { landmarks: lm, box: boxFromLandmarks(lm) };
+  };
+  it('같은 얼굴 중복 제거', () => {
+    expect(dedupeFaces([mk(100, 100, 200), mk(110, 105, 190)]).length).toBe(1);
+    expect(dedupeFaces([mk(100, 100, 200), mk(600, 100, 200)]).length).toBe(2);
+  });
+  it('사진 밖·비정상 좌표는 버림', () => {
+    expect(isPlausibleFace(mk(100, 100, 200), 1000, 1000)).toBe(true);
+    expect(isPlausibleFace(mk(-5000, 100, 200), 1000, 1000)).toBe(false);
+    expect(isPlausibleFace(mk(0, 0, 5000), 1000, 1000)).toBe(false);
+    expect(isPlausibleFace(mk(NaN, 0, 100), 1000, 1000)).toBe(false);
+  });
+});

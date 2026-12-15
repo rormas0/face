@@ -156,7 +156,12 @@ async function runSegmentation() {
     session.seg = await segmentFace(model, session.src, session.face);
     session.segModelId = model.id;
     if (session.seg.missing.length) console.warn('모델에 없는 라벨:', session.seg.missing);
-    await applyPost();
+    const coverage = await applyPost();
+    if (coverage < 0.002) {
+      const other = MODELS.find((m) => m.id !== model.id);
+      status(`얼굴 영역을 만들지 못했습니다. 위의 모델을 "${other?.name ?? '다른 모델'}"(으)로 바꿔 보거나 "재분석"을 눌러 주세요.`, null);
+      return;
+    }
     status(`완료 (${model.name}, ${Math.round(performance.now() - t0)}ms, 크롭 ${session.seg.scale}배). 브러시로 다듬을 수 있습니다.`, null);
     els.download.disabled = false;
   } catch (err) {
@@ -166,13 +171,17 @@ async function runSegmentation() {
 }
 
 /** 캐시된 모델 출력으로 후처리만 다시(턱선 슬라이더용, 빠름) */
-async function applyPost() {
-  if (!session?.seg || !session.face) return;
+/** 반환: 결과 영역이 ROI에서 차지하는 비율(0이면 빈 결과) */
+async function applyPost(): Promise<number> {
+  if (!session?.seg || !session.face) return 0;
   const { roi, groups } = session.seg;
   const m = getModel(session.segModelId ?? model.id);
   const alpha = buildAlpha(groups, roi, session.face, m.recipe, { ...DEFAULT_POST, jawOffset: Number(els.jaw.value) / 100 });
   const rgba = session.src.getContext('2d', { willReadFrequently: true })!.getImageData(roi.x, roi.y, roi.w, roi.h).data;
   editor.setAuto(roi, alpha, defringe(rgba, alpha, roi.w, roi.h));
+  let on = 0;
+  for (let i = 0; i < alpha.length; i++) if (alpha[i] > 0.5) on++;
+  return on / alpha.length;
 }
 
 let jawTimer = 0;

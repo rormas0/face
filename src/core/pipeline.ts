@@ -130,14 +130,44 @@ export async function detectFaces(src: HTMLCanvasElement): Promise<FaceInfo[]> {
       console.warn('얼굴 검출 시도 실패', a, e);
       continue;
     }
-    if (faces.length) {
-      console.info('얼굴 검출 성공', a);
-      return faces
+    const valid = dedupeFaces(
+      faces
         .map((landmarks) => ({ landmarks, box: boxFromLandmarks(landmarks) }))
-        .sort((x, y) => y.box.w * y.box.h - x.box.w * x.box.h);
+        .filter((f) => isPlausibleFace(f, src.width, src.height)),
+    );
+    if (faces.length && !valid.length) console.warn('얼굴 좌표가 비정상이라 버림', a, faces.length);
+    if (valid.length) {
+      console.info('얼굴 검출 성공', a, valid.length);
+      return valid;
     }
   }
   return [];
+}
+
+/** 좌표가 숫자이고, 사진 안(조금 벗어나는 것은 허용)에 있고, 크기가 말이 되는 얼굴만 */
+export function isPlausibleFace(f: FaceInfo, W: number, H: number): boolean {
+  const b = f.box;
+  if (![b.x, b.y, b.w, b.h].every(Number.isFinite)) return false;
+  if (f.landmarks.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return false;
+  const m = Math.max(W, H);
+  if (b.w < m * 0.01 || b.h < m * 0.01 || b.w > W * 1.2 || b.h > H * 1.2) return false;
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  return cx >= 0 && cx <= W && cy >= 0 && cy <= H;
+}
+
+/** 같은 얼굴이 두 번 잡힌 경우 큰 것 하나만 남긴다(겹침 IoU > 0.3) */
+export function dedupeFaces(faces: FaceInfo[]): FaceInfo[] {
+  const sorted = [...faces].sort((x, y) => y.box.w * y.box.h - x.box.w * x.box.h);
+  const out: FaceInfo[] = [];
+  for (const f of sorted) if (!out.some((o) => iou(o.box, f.box) > 0.3)) out.push(f);
+  return out;
+}
+
+function iou(a: Rect, b: Rect) {
+  const x0 = Math.max(a.x, b.x), y0 = Math.max(a.y, b.y);
+  const x1 = Math.min(a.x + a.w, b.x + b.w), y1 = Math.min(a.y + a.h, b.y + b.h);
+  const inter = Math.max(0, x1 - x0) * Math.max(0, y1 - y0);
+  return inter / (a.w * a.h + b.w * b.h - inter || 1);
 }
 
 /** 선택한 얼굴 주변(박스 2배)을 고해상도로 잘라 랜드마크를 다시 구해 정밀도를 높인다 */
@@ -157,7 +187,8 @@ export async function refineFace(src: HTMLCanvasElement, face: FaceInfo): Promis
     if (d < bd) { bd = d; best = mapped; }
   }
   if (!best || bd > face.box.w * 0.5) return face;
-  return { landmarks: best, box: boxFromLandmarks(best) };
+  const refined = { landmarks: best, box: boxFromLandmarks(best) };
+  return isPlausibleFace(refined, src.width, src.height) ? refined : face;
 }
 
 export interface SegOutput { roi: Rect; groups: Groups; scale: number; missing: string[] }
