@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@huggingface/transformers": "3.8.1",
-    "@mediapipe/tasks-vision": "0.10.35"
+    "@mediapipe/tasks-vision": "0.10.35",
+    "heic-to": "^1.6.7"
   },
   "devDependencies": {
     "typescript": "^5.6.3",

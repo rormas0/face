@@ -11,11 +11,58 @@ export function makeCanvas(w: number, h: number): HTMLCanvasElement {
   return c;
 }
 
-export async function loadImageFile(file: Blob): Promise<HTMLCanvasElement> {
-  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
-  const c = makeCanvas(bmp.width, bmp.height);
-  c.getContext('2d', { willReadFrequently: true })!.drawImage(bmp, 0, 0);
-  bmp.close();
+/** 파일 앞부분으로 HEIC/HEIF 여부 판별(확장자·MIME이 비어 있는 경우 대비) */
+export async function isHeicFile(file: Blob): Promise<boolean> {
+  if (/hei[cf]/i.test(file.type)) return true;
+  if ((file as File).name && /\.(heic|heif)$/i.test((file as File).name)) return true;
+  const head = new Uint8Array(await file.slice(0, 32).arrayBuffer());
+  const ascii = String.fromCharCode(...head);
+  return ascii.slice(4, 8) === 'ftyp' && /heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1/.test(ascii.slice(8, 32));
+}
+
+export class ImageDecodeError extends Error {}
+
+async function decodeNative(file: Blob): Promise<ImageBitmap | HTMLImageElement> {
+  try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { /* 다음 방법 */ }
+  try { return await createImageBitmap(file); } catch { /* 다음 방법 */ }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return img;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * 사진 열기. 크롬/삼성 인터넷은 HEIC(갤럭시·아이폰 기본 형식)를 직접 못 읽으므로
+ * 브라우저 안에서 libheif(wasm)로 변환한다. 변환기는 HEIC일 때만 불러온다.
+ */
+export async function loadImageFile(file: Blob, onStatus?: (msg: string) => void): Promise<HTMLCanvasElement> {
+  let src: ImageBitmap | HTMLImageElement | null = null;
+  const heic = await isHeicFile(file);
+  try {
+    src = await decodeNative(file);
+  } catch {
+    if (!heic) throw new ImageDecodeError('이 사진 형식은 열 수 없습니다');
+  }
+  if (!src && heic) {
+    onStatus?.('HEIC 사진 변환 중… (처음 한 번은 변환기를 내려받습니다)');
+    try {
+      const { heicTo } = await import('heic-to');
+      src = await heicTo({ blob: file, type: 'bitmap' });
+    } catch (e) {
+      console.error(e);
+      throw new ImageDecodeError('HEIC 사진을 변환하지 못했습니다');
+    }
+  }
+  const w = (src as ImageBitmap).width || (src as HTMLImageElement).naturalWidth;
+  const h = (src as ImageBitmap).height || (src as HTMLImageElement).naturalHeight;
+  const c = makeCanvas(w, h);
+  c.getContext('2d', { willReadFrequently: true })!.drawImage(src!, 0, 0);
+  if ('close' in src!) src.close();
   return c;
 }
 

@@ -1,7 +1,7 @@
 import { MODELS, getModel } from './models/registry';
 import type { SegModel } from './models/types';
 import { Editor, type ViewMode, type BrushMode } from './editor/editor';
-import { detectFaces, loadImageFile, refineFace, segmentFace, type SegOutput } from './core/pipeline';
+import { detectFaces, ImageDecodeError, loadImageFile, refineFace, segmentFace, type SegOutput } from './core/pipeline';
 import { buildAlpha, defringe, DEFAULT_POST } from './core/postprocess';
 import { exportPng } from './core/export';
 import { pickFace } from './ui/facePicker';
@@ -93,7 +93,7 @@ async function handleFile(file: File) {
   busy = true;
   try {
     status('사진 여는 중…', undefined);
-    const src = await loadImageFile(file);
+    const src = await loadImageFile(file, (m) => status(m, undefined));
     session = { src, name: file.name.replace(/\.[^.]+$/, ''), faces: [], face: null, seg: null, segModelId: null };
     els.drop.hidden = true;
     els.host.classList.add('on');
@@ -114,7 +114,12 @@ async function handleFile(file: File) {
     await chooseFace();
   } catch (err) {
     console.error(err);
-    status(`오류: ${(err as Error).message ?? err}. 네트워크(모델 다운로드)와 브라우저 지원을 확인해 주세요.`, null);
+    if (err instanceof ImageDecodeError) {
+      status(`${err.message}. JPG나 PNG 사진으로 다시 시도해 주세요.`, null);
+      if (!session?.faces.length) { els.drop.hidden = false; els.host.classList.remove('on'); }
+    } else {
+      status(`오류: ${(err as Error).message ?? err}. 인터넷 연결(모델 다운로드)을 확인해 주세요.`, null);
+    }
   } finally {
     busy = false;
   }
