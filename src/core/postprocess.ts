@@ -32,8 +32,9 @@ export interface PostParams {
   erodePx: number; // 1
   featherPx: number; // 2~3
   maxHoleFrac: number; // 작은 구멍 기준(전경 면적 대비)
+  earSmooth: number; // 귀 윤곽 둥글게 다듬는 반경(얼굴 높이 대비), 0이면 끔
 }
-export const DEFAULT_POST: PostParams = { jawOffset: 0, erodePx: 1, featherPx: 2.5, maxHoleFrac: 0.03 };
+export const DEFAULT_POST: PostParams = { jawOffset: 0, erodePx: 1, featherPx: 2.5, maxHoleFrac: 0.03, earSmooth: 0.025 };
 
 /**
  * ROI(원본 해상도) 그룹 확률 → 최종 자동 알파.
@@ -83,6 +84,7 @@ export function buildAlpha(groups: Groups, roi: Rect, face: FaceInfo, recipe: Ma
   const nose = lm[LM.noseTip];
   const a1 = keepOneComponent(a0, w, h, { x: nose.x - roi.x, y: nose.y - roi.y });
   const a2 = fillHoles(a1, w, h, p.maxHoleFrac, oval);
+  smoothEars(a2, w, h, roi, face, oval, hair, p.earSmooth);
 
   // 침식: 머리카락 가는 가닥은 완전히 깎지 않도록 원래 알파의 70%까지는 보존
   const a3 = erode(a2, w, h, p.erodePx);
@@ -96,6 +98,32 @@ export function buildAlpha(groups: Groups, roi: Rect, face: FaceInfo, recipe: Ma
     a4[i] = v > 1 ? 1 : v;
   }
   return a4;
+}
+
+/**
+ * 귀 윤곽 자동 다듬기: 귀 영역(얼굴 윤곽 바깥, 귀 높이)에서만
+ * 알파를 크게 흐린 뒤 0.5 기준으로 다시 선명하게 → 각진 모서리는 둥글게, 파인 홈은 메워진다.
+ * 얼굴 안쪽·머리카락 경계는 건드리지 않는다. a를 제자리에서 수정.
+ */
+export function smoothEars(a: Float32Array, w: number, h: number, roi: Rect, face: FaceInfo,
+  oval: Float32Array, hair: Float32Array, radiusFrac: number) {
+  if (radiusFrac <= 0) return;
+  const eb = earBand(face.landmarks);
+  const f = eb.frame;
+  const r = Math.max(2, Math.round(f.faceH * radiusFrac));
+  const blurred = boxBlur(boxBlur(boxBlur(a, w, h, r), w, h, r), w, h, r);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    const dx = roi.x + x + 0.5 - f.o.x, dy = roi.y + y + 0.5 - f.o.y;
+    const u = dx * f.right.x + dy * f.right.y, v = dx * f.down.x + dy * f.down.y;
+    // 귀 영역 가중치(윤곽 안쪽과 머리카락은 제외). 영역을 조금 넓혀 귀 끝 바깥까지 다듬는다
+    let m = earWeight({ ...eb, ru: eb.ru * 1.15, rv: eb.rv * 1.1 }, u, v) * (1 - oval[i]);
+    if (hair[i] > 0.5) m = 0;
+    if (m <= 0) continue;
+    const t = clamp01((blurred[i] - 0.46) / 0.08);
+    const sm = t * t * (3 - 2 * t);
+    a[i] = a[i] + (sm - a[i]) * m;
+  }
 }
 
 /**

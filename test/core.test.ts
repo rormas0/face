@@ -271,3 +271,20 @@ describe('귓불이 목 영역 옆선에 세로로 잘리지 않음', () => {
     });
   }
 });
+
+describe('귀 윤곽 자동 다듬기', () => {
+  it('각진 귀 아래 모서리는 둥글게 깎이고 귀 가운데는 그대로', () => {
+    const face = synthFace();
+    const core = fill((x, y) => inEllipse(x, y, CX, CY, RX, RY) ? 1 : 0);
+    // 아래쪽이 직각인 귀(사각형)
+    const ear = fill((x, y) => (x > CX - RX - 26 && x < CX - RX + 4 && y > CY - 30 && y < CY + 40) ? 1 : 0);
+    const m = new MediaPipeModel();
+    const run = (earSmooth: number) => buildAlpha({ core, hair: new Float32Array(W * H), extraSkin: ear }, roi, face, m.recipe, { ...DEFAULT_POST, earSmooth });
+    const off = run(0), on = run(DEFAULT_POST.earSmooth);
+    const corner = (CY + 36) * W + (CX - RX - 22);
+    expect(off[corner]).toBeGreaterThan(0.8); // 다듬기 전: 각진 모서리가 그대로
+    expect(on[corner]).toBeLessThan(0.3); // 다듬은 후: 둥글게 깎임
+    expect(on[(CY + 5) * W + (CX - RX - 12)]).toBeGreaterThan(0.95); // 귀 가운데 유지
+    expect(on[CY * W + CX]).toBeCloseTo(1, 3); // 얼굴 영향 없음
+  });
+});
