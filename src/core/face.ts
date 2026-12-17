@@ -107,12 +107,36 @@ export function neckZonePolygon(lm: Pt[], jawOffset: number): Pt[] {
   return [...c, add(b, mul(f.down, L)), add(a, mul(f.down, L))];
 }
 
-/** 귀 허용 밴드(얼굴 로컬 좌표): 눈썹 높이 ~ 코끝 아래 조금, 윤곽 바깥 0.3*얼굴폭 이내 */
+/**
+ * 귀 허용 영역(얼굴 로컬 좌표). 좌우 각각 둥근 사각형(초타원) 모양.
+ * - 세로: 눈썹 조금 위 ~ 코끝 아래 0.22·얼굴높이(귓불 포함)
+ * - 가로: 얼굴 윤곽 안쪽 일부 ~ 윤곽 바깥 약 0.3·얼굴폭
+ * 경계는 부드럽게 줄어들어 귀가 가로/세로 직선으로 잘리지 않는다.
+ * 실제 귀 모양은 세그멘테이션 확률이 정하고, 이 영역은 목·어깨 피부를 막는 울타리 역할만 한다.
+ */
 export function earBand(lm: Pt[]) {
   const f = faceFrame(lm);
-  const top = (toLocal(f, lm[LM.browL]).v + toLocal(f, lm[LM.browR]).v) / 2;
-  const bottom = toLocal(f, lm[LM.noseTip]).v + 0.15 * f.faceH;
-  return { frame: f, top, bottom, maxU: f.faceW * 0.5 + f.faceW * 0.3 };
+  const brow = (toLocal(f, lm[LM.browL]).v + toLocal(f, lm[LM.browR]).v) / 2;
+  const top = brow - 0.05 * f.faceH;
+  const bottom = toLocal(f, lm[LM.noseTip]).v + 0.22 * f.faceH;
+  return {
+    frame: f,
+    top: brow, // 이보다 위(이마·관자놀이)는 얼굴 피부 허용
+    cv: (top + bottom) / 2,
+    rv: (bottom - top) / 2,
+    cu: f.faceW * 0.56,
+    ru: f.faceW * 0.24,
+  };
+}
+
+/** 귀 영역 가중치 0..1 (초타원, 바깥 15%에서 부드럽게 감소) */
+export function earWeight(eb: ReturnType<typeof earBand>, u: number, v: number): number {
+  const x = (Math.abs(u) - eb.cu) / eb.ru, y = (v - eb.cv) / eb.rv;
+  const d = Math.pow(x * x * x * x + y * y * y * y, 0.25); // 1 = 경계
+  if (d <= 0.85) return 1;
+  if (d >= 1.15) return 0;
+  const t = (d - 0.85) / 0.3;
+  return 1 - t * t * (3 - 2 * t);
 }
 
 /** 모델 입력용 정사각 크롭: 얼굴 박스 중심(조금 위) 기준 scale배 */

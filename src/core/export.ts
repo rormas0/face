@@ -21,8 +21,8 @@ export function paddedBBox(alphaAt: (i: number) => number, W: number, H: number,
   return { x: X0, y: Y0, w: X1 - X0, h: Y1 - Y0 };
 }
 
-/** 원본 해상도 투명 PNG (스케일 없음) */
-export async function exportPng(ed: Editor): Promise<Blob | null> {
+/** 원본 해상도 PNG (스케일 없음). white면 흰 바탕에 합성, transparent면 투명 */
+export async function exportPng(ed: Editor, background: 'white' | 'transparent' = 'transparent'): Promise<Blob | null> {
   const { w: W, h: H } = ed.size;
   const box = paddedBBox((i) => ed.finalAlphaAt(i), W, H);
   if (!box) return null;
@@ -32,6 +32,16 @@ export async function exportPng(ed: Editor): Promise<Blob | null> {
   const img = ctx.createImageData(box.w, box.h);
   for (let y = 0; y < box.h; y++) for (let x = 0; x < box.w; x++) {
     ed.finalPixel((box.y + y) * W + box.x + x, img.data, (y * box.w + x) * 4);
+  }
+  if (background === 'white') {
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const a = d[i + 3] / 255;
+      d[i] = d[i] * a + 255 * (1 - a);
+      d[i + 1] = d[i + 1] * a + 255 * (1 - a);
+      d[i + 2] = d[i + 2] * a + 255 * (1 - a);
+      d[i + 3] = 255;
+    }
   }
   ctx.putImageData(img, 0, 0);
   return new Promise((res) => c.toBlob(res, 'image/png'));

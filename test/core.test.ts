@@ -236,3 +236,20 @@ describe('얼굴 검출 결과 검증', () => {
     expect(isPlausibleFace(mk(NaN, 0, 100), 1000, 1000)).toBe(false);
   });
 });
+
+describe('귀 영역(둥근 모양)', () => {
+  it('귓불(코끝 아래)까지 남기고, 귀 아래 목 옆 피부는 제거', () => {
+    const face = synthFace();
+    const core = fill((x, y) => inEllipse(x, y, CX, CY, RX, RY) ? 1 : 0);
+    // 귀: 눈썹~코끝 아래 45px(귓불)까지 내려오는 타원
+    const ears = fill((x, y) => inEllipse(x, y, CX - RX - 10, CY + 5, 16, 50) || inEllipse(x, y, CX + RX + 10, CY + 5, 16, 50) ? 1 : 0);
+    const neckSide = fill((x, y) => (Math.abs(x - CX) > RX - 10 && Math.abs(x - CX) < RX + 20 && y > CY + 120 && y < CY + 200) ? 1 : 0);
+    const body = new Float32Array(W * H);
+    for (let i = 0; i < body.length; i++) body[i] = Math.max(ears[i], neckSide[i]);
+    const m = new MediaPipeModel();
+    const a = buildAlpha({ core, hair: new Float32Array(W * H), extraSkin: body }, roi, face, m.recipe, DEFAULT_POST);
+    expect(a[(CY + 45) * W + (CX - RX - 10)]).toBeGreaterThan(0.9); // 왼쪽 귓불
+    expect(a[(CY + 45) * W + (CX + RX + 10)]).toBeGreaterThan(0.9); // 오른쪽 귓불
+    expect(a[(CY + 160) * W + (CX - RX - 5)]).toBe(0); // 귀 아래 목 옆
+  });
+});

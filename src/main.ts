@@ -205,6 +205,18 @@ document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((b) => b.add
   editor.setViewMode(b.dataset.view as ViewMode);
   document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((x) => x.classList.toggle('active', x === b));
 }));
+// ───────── 배경(흰색/투명) ─────────
+let background: 'white' | 'transparent' = 'white';
+try { if (localStorage.getItem('face-cutout-bg') === 'transparent') background = 'transparent'; } catch { /* 무시 */ }
+function setBackground(b: 'white' | 'transparent') {
+  background = b;
+  editor.setBackground(b);
+  document.querySelectorAll<HTMLButtonElement>('[data-bg]').forEach((x) => x.classList.toggle('active', x.dataset.bg === b));
+  try { localStorage.setItem('face-cutout-bg', b); } catch { /* 무시 */ }
+}
+document.querySelectorAll<HTMLButtonElement>('[data-bg]').forEach((x) => x.addEventListener('click', () => setBackground(x.dataset.bg as 'white' | 'transparent')));
+setBackground(background);
+
 const syncSize = () => { editor.brush.size = Number(els.size.value); els.sizeOut.textContent = els.size.value; editor.requestDraw(); };
 const syncHard = () => { editor.brush.hardness = Number(els.hard.value) / 100; els.hardOut.textContent = els.hard.value; editor.requestDraw(); };
 els.size.addEventListener('input', syncSize);
@@ -238,11 +250,11 @@ els.download.addEventListener('click', async () => {
   if (!session) return;
   status('PNG 만드는 중…', undefined);
   await idle();
-  const blob = await exportPng(editor);
+  const blob = await exportPng(editor, background);
   if (!blob) { status('남은 영역이 없습니다. 복원 브러시로 되살려 주세요.', null); return; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `${session.name}_face.png`;
+  a.download = `${session.name}_face${background === 'white' ? '_white' : ''}.png`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   status('다운로드 완료', null);

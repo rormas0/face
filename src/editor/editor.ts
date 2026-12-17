@@ -27,6 +27,8 @@ export class Editor {
   // 보기
   scale = 1; tx = 0; ty = 0;
   viewMode: ViewMode = 'checker';
+  /** 결과 배경: 흰색이면 체커보드 대신 흰 바탕으로 보여 주고 내보낸다 */
+  background: 'white' | 'transparent' = 'white';
   compare = { on: false, pos: 0.5 };
   // 브러시
   brush = { mode: 'erase' as BrushMode, size: 30, hardness: 0.8 };
@@ -157,6 +159,8 @@ export class Editor {
     this.requestDraw();
   }
 
+  setBackground(b: 'white' | 'transparent') { this.background = b; this.requestDraw(); }
+
   setViewMode(m: ViewMode) { this.viewMode = m; this.refreshAll(); }
   setCompare(on: boolean, pos = this.compare.pos) { this.compare = { on, pos }; this.requestDraw(); }
 
@@ -220,8 +224,8 @@ export class Editor {
     const iw = this.W * this.scale, ih = this.H * this.scale;
     const split = this.tx + iw * this.compare.pos;
 
-    if (this.viewMode === 'checker' && this.checker) {
-      ctx.fillStyle = this.checker;
+    if (this.viewMode === 'checker') {
+      ctx.fillStyle = this.background === 'white' ? '#ffffff' : this.checker ?? '#fff';
       ctx.fillRect(this.tx, this.ty, iw, ih);
     }
     ctx.imageSmoothingEnabled = this.scale < 2;

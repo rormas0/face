@@ -2,7 +2,7 @@ import type { MaskRecipe } from '../models/types';
 import { normLabel } from '../models/types';
 import type { LabelMaps } from '../models/types';
 import { boxBlur, clamp01, erode, feather, fillHoles, keepOneComponent, type Rect } from './maskOps';
-import { earBand, LM, neckZonePolygon, ovalPolygon, type FaceInfo } from './face';
+import { earBand, earWeight, LM, neckZonePolygon, ovalPolygon, type FaceInfo } from './face';
 import { rasterizePolygon } from './raster';
 
 /** 레시피에 따라 라벨 맵을 그룹(core/hair/extraSkin)으로 합친다. 이름으로 매칭. */
@@ -55,12 +55,18 @@ export function buildAlpha(groups: Groups, roi: Rect, face: FaceInfo, recipe: Ma
   if (recipe.geometricSkinRules) {
     const eb = earBand(lm);
     const f = eb.frame;
+    // 얼굴 윤곽을 5% 넓힌 영역: 뺨과 귀 사이 이음새에 틈이 생기지 않도록(목은 턱선 컷이 따로 막음)
+    const ovalPts = ovalPolygon(lm, jaw);
+    let mx = 0, my = 0;
+    for (const q of ovalPts) { mx += q.x; my += q.y; }
+    mx /= ovalPts.length; my /= ovalPts.length;
+    const ovalWide = rasterizePolygon(ovalPts.map((q) => ({ x: mx + (q.x - mx) * 1.05, y: my + (q.y - my) * 1.05 })), roi);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const i = y * w + x;
       const dx = roi.x + x + 0.5 - f.o.x, dy = roi.y + y + 0.5 - f.o.y;
       const u = dx * f.right.x + dy * f.right.y, v = dx * f.down.x + dy * f.down.y;
-      const ear = v >= eb.top && v <= eb.bottom && Math.abs(u) <= eb.maxU ? 1 : 0;
-      const keep = Math.max(oval[i], ear);
+      const ear = earWeight(eb, u, v);
+      const keep = Math.max(ovalWide[i], ear);
       const skin = clamp01(core[i] + (extraSkin ? extraSkin[i] : 0));
       // 윤곽 안 or 귀 밴드: 얼굴/몸 피부 모두. 귀 위쪽(이마/관자놀이): 얼굴 피부만. 그 외(목/어깨): 제외
       let s = skin * keep + (v < eb.top ? core[i] * (1 - keep) : 0);

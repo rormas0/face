@@ -53,7 +53,7 @@
       <div class="group">
         <h3>보기</h3>
         <div class="seg">
-          <button class="seg-btn active" data-view="checker">체커보드</button>
+          <button class="seg-btn active" data-view="checker">결과</button>
           <button class="seg-btn" data-view="red">빨간 오버레이</button>
           <button class="seg-btn" data-view="mask">흑백 마스크</button>
         </div>
@@ -79,7 +79,12 @@
       </div>
 
       <div class="group">
-        <button class="btn primary wide" id="download" disabled>투명 PNG 다운로드</button>
+        <h3>배경</h3>
+        <div class="seg">
+          <button class="seg-btn active" data-bg="white">흰색</button>
+          <button class="seg-btn" data-bg="transparent">투명</button>
+        </div>
+        <button class="btn primary wide" id="download" disabled>PNG 다운로드</button>
         <label class="btn ghost wide">다른 사진<input type="file" id="file2" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif" hidden /></label>
       </div>
 
