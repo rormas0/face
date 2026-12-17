@@ -2,7 +2,7 @@ import { MODELS, getModel } from './models/registry';
 import type { SegModel } from './models/types';
 import { Editor, type ViewMode, type BrushMode } from './editor/editor';
 import { detectFaces, ImageDecodeError, loadImageFile, refineFace, segmentFace, type SegOutput } from './core/pipeline';
-import { buildAlpha, defringe, DEFAULT_POST } from './core/postprocess';
+import { buildAlpha, defringe, DEFAULT_POST, sharpen } from './core/postprocess';
 import { exportPng } from './core/export';
 import { pickFace } from './ui/facePicker';
 import { inAppBrowser, openInExternalBrowser, saveImage } from './ui/saveImage';
@@ -22,6 +22,7 @@ const els = {
   size: $<HTMLInputElement>('size'), sizeOut: $('size-out'),
   hard: $<HTMLInputElement>('hard'), hardOut: $('hard-out'),
   jaw: $<HTMLInputElement>('jaw'), jawOut: $('jaw-out'),
+  sharp: $<HTMLInputElement>('sharp'), sharpOut: $('sharp-out'),
   undo: $<HTMLButtonElement>('undo'), redo: $<HTMLButtonElement>('redo'),
   compare: $<HTMLInputElement>('compare'), comparePos: $<HTMLInputElement>('compare-pos'),
   download: $<HTMLButtonElement>('download'),
@@ -38,6 +39,8 @@ interface Session {
   face: FaceInfo | null;
   seg: SegOutput | null;
   segModelId: string | null;
+  /** 선명도만 바꿀 때 다시 쓰는 후처리 결과 */
+  post?: { alpha: Float32Array; rgb: Uint8ClampedArray };
 }
 let session: Session | null = null;
 let model: SegModel = MODELS[0];
@@ -179,10 +182,22 @@ async function applyPost(): Promise<number> {
   const m = getModel(session.segModelId ?? model.id);
   const alpha = buildAlpha(groups, roi, session.face, m.recipe, { ...DEFAULT_POST, jawOffset: Number(els.jaw.value) / 100 });
   const rgba = session.src.getContext('2d', { willReadFrequently: true })!.getImageData(roi.x, roi.y, roi.w, roi.h).data;
-  editor.setAuto(roi, alpha, defringe(rgba, alpha, roi.w, roi.h));
+  session.post = { alpha, rgb: defringe(rgba, alpha, roi.w, roi.h) };
+  applySharpen();
   let on = 0;
   for (let i = 0; i < alpha.length; i++) if (alpha[i] > 0.5) on++;
   return on / alpha.length;
+}
+
+/** 선명도 적용(후처리 결과 재사용, 빠름). 반경은 얼굴 높이에 비례 */
+function applySharpen() {
+  if (!session?.seg || !session.post || !session.face) return;
+  const { roi } = session.seg;
+  const lm = session.face.landmarks;
+  const faceH = Math.hypot(lm[152].x - lm[10].x, lm[152].y - lm[10].y);
+  const radius = Math.min(4, Math.max(1, faceH / 300));
+  const amt = Number(els.sharp.value) / 100;
+  editor.setAuto(roi, session.post.alpha, sharpen(session.post.rgb, session.post.alpha, roi.w, roi.h, amt, radius));
 }
 
 let jawTimer = 0;
@@ -190,6 +205,15 @@ els.jaw.addEventListener('input', () => {
   els.jawOut.textContent = (Number(els.jaw.value) > 0 ? '+' : '') + els.jaw.value;
   clearTimeout(jawTimer);
   jawTimer = window.setTimeout(() => { if (!busy) applyPost(); }, 120);
+});
+try { const v = localStorage.getItem('face-cutout-sharp'); if (v !== null) els.sharp.value = v; } catch { /* 무시 */ }
+els.sharpOut.textContent = els.sharp.value;
+let sharpTimer = 0;
+els.sharp.addEventListener('input', () => {
+  els.sharpOut.textContent = els.sharp.value;
+  try { localStorage.setItem('face-cutout-sharp', els.sharp.value); } catch { /* 무시 */ }
+  clearTimeout(sharpTimer);
+  sharpTimer = window.setTimeout(() => { if (!busy) applySharpen(); }, 80);
 });
 $('reanalyze').addEventListener('click', () => runSegmentation());
 els.reface.addEventListener('click', () => chooseFace());

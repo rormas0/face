@@ -165,3 +165,33 @@ export function defringe(rgba: Uint8ClampedArray, alpha: Float32Array, w: number
   }
   return out;
 }
+
+/**
+ * 선명하게(언샤프 마스크). 얼굴/머리 영역에서만, 알파 가중 블러를 써서 배경색이 섞인 테두리 번짐(헤일로)이 생기지 않게 한다.
+ * amount 0..1, radius(px)는 얼굴 크기에 맞춰 호출 측에서 정한다. 아주 작은 차이(노이즈)는 키우지 않는다.
+ */
+export function sharpen(rgba: Uint8ClampedArray, alpha: Float32Array, w: number, h: number, amount: number, radius: number): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(rgba);
+  if (amount <= 0) return out;
+  const n = w * h;
+  const r = Math.max(1, Math.round(radius));
+  const blur = (a: Float32Array) => boxBlur(boxBlur(a, w, h, r), w, h, r);
+  const wgt = blur(alpha);
+  const k = amount * 1.6;
+  for (let c = 0; c < 3; c++) {
+    const t = new Float32Array(n);
+    for (let i = 0; i < n; i++) t[i] = rgba[i * 4 + c] * alpha[i];
+    const b = blur(t);
+    for (let i = 0; i < n; i++) {
+      if (alpha[i] <= 0.01 || wgt[i] < 1e-3) continue;
+      const C = rgba[i * 4 + c];
+      let d = C - b[i] / wgt[i];
+      // 노이즈 억제: 2 이하의 차이는 무시, 2~6은 서서히
+      const ad = Math.abs(d);
+      if (ad < 2) continue;
+      if (ad < 6) d *= (ad - 2) / 4;
+      out[i * 4 + c] = C + k * d * Math.min(1, alpha[i] * 1.5);
+    }
+  }
+  return out;
+}
