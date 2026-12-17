@@ -96,15 +96,26 @@ export function jawCurve(lm: Pt[], jawOffset: number): Pt[] {
 }
 
 /**
- * 목 영역: 턱선 곡선 아래쪽, 양 끝점에서 얼굴 down 방향으로 길게 내린 다각형.
+ * 목 영역: 턱선 곡선 아래쪽, 양쪽 턱 모서리(397/172)에서 얼굴 down 방향으로 내린 다각형.
  * 이 영역의 얼굴 본체(피부) 알파는 0이 된다.
+ * 옆선을 귀 앞(454/234)이 아니라 턱 모서리에서 내려야 귓불이 세로로 잘리지 않는다.
  */
+export const JAW_ANGLE_START = 12; // FACE_OVAL에서 397
+export const JAW_ANGLE_END = 24; // FACE_OVAL에서 172
 export function neckZonePolygon(lm: Pt[], jawOffset: number): Pt[] {
   const f = faceFrame(lm);
-  const c = jawCurve(lm, jawOffset);
+  const o = shiftedOval(lm, jawOffset);
+  const c = catmullRom(o.slice(JAW_ANGLE_START - 1, JAW_ANGLE_END + 2), false, 10);
+  // 양 끝 보조점(288/58)은 곡선 모양용, 다각형은 397~172 구간만
+  const seg = c.slice(10, c.length - 11);
   const L = f.faceH * 20;
-  const a = c[0], b = c[c.length - 1];
-  return [...c, add(b, mul(f.down, L)), add(a, mul(f.down, L))];
+  const a = seg[0], b = seg[seg.length - 1];
+  // 옆선은 아래로 갈수록 바깥으로 벌어지게(기울기 0.6): 고개가 기울어도 곧게 내려간 목을 덮는다
+  const out = (p: Pt, other: Pt) => {
+    const side = Math.sign((p.x - other.x) * f.right.x + (p.y - other.y) * f.right.y) || 1;
+    return add(add(p, mul(f.down, L)), mul(f.right, side * L * 0.6));
+  };
+  return [...seg, out(b, a), out(a, b)];
 }
 
 /**

@@ -5,6 +5,7 @@ import { detectFaces, ImageDecodeError, loadImageFile, refineFace, segmentFace, 
 import { buildAlpha, defringe, DEFAULT_POST } from './core/postprocess';
 import { exportPng } from './core/export';
 import { pickFace } from './ui/facePicker';
+import { inAppBrowser, openInExternalBrowser, saveImage } from './ui/saveImage';
 import type { FaceInfo } from './core/face';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -252,13 +253,20 @@ els.download.addEventListener('click', async () => {
   await idle();
   const blob = await exportPng(editor, background);
   if (!blob) { status('남은 영역이 없습니다. 복원 브러시로 되살려 주세요.', null); return; }
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `${session.name}_face${background === 'white' ? '_white' : ''}.png`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  status('다운로드 완료', null);
+  const how = await saveImage(blob, `${session.name}_face${background === 'white' ? '_white' : ''}.png`);
+  status(how === 'downloaded' ? '다운로드 완료' : '이미지를 길게 눌러 저장하세요', null);
 });
+
+// 카카오톡 등 앱 안의 브라우저 안내(저장·HEIC 처리 제약)
+if (inAppBrowser()) {
+  const bar = document.createElement('div');
+  bar.className = 'inapp-bar';
+  bar.innerHTML = inAppBrowser() === 'kakao'
+    ? '카카오톡 안에서는 저장이 불편해요. <button class="btn primary" data-ext>크롬 등 다른 브라우저로 열기</button>'
+    : '앱 안의 브라우저에서는 저장이 제한될 수 있어요. 메뉴에서 "다른 브라우저로 열기"를 권장해요.';
+  document.body.prepend(bar);
+  bar.querySelector('[data-ext]')?.addEventListener('click', openInExternalBrowser);
+}
 
 // ───────── 뒤로 가기 ─────────
 // 편집 화면에 들어갈 때 기록을 하나 쌓아 두면, 휴대폰 뒤로 가기가 사이트를 나가는 대신

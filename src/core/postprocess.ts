@@ -77,6 +77,9 @@ export function buildAlpha(groups: Groups, roi: Rect, face: FaceInfo, recipe: Ma
     for (let i = 0; i < n; i++) a0[i] = clamp01(core[i] * (1 - zone[i]) + hair[i]);
   }
 
+  // 확률 대비 보정: 0.75 이상은 완전 불투명, 0.2 이하는 0 → 귀처럼 확률이 애매한 부위가 반투명하게 흐려지지 않게
+  for (let i = 0; i < n; i++) a0[i] = clamp01((a0[i] - 0.2) / 0.55);
+
   const nose = lm[LM.noseTip];
   const a1 = keepOneComponent(a0, w, h, { x: nose.x - roi.x, y: nose.y - roi.y });
   const a2 = fillHoles(a1, w, h, p.maxHoleFrac, oval);

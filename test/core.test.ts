@@ -253,3 +253,21 @@ describe('귀 영역(둥근 모양)', () => {
     expect(a[(CY + 160) * W + (CX - RX - 5)]).toBe(0); // 귀 아래 목 옆
   });
 });
+
+describe('귓불이 목 영역 옆선에 세로로 잘리지 않음', () => {
+  for (const [name, model] of [['MediaPipe', new MediaPipeModel()], ['Face Parsing', new FaceParsingModel()]] as const) {
+    it(name, () => {
+      const face = synthFace();
+      const core = fill((x, y) => inEllipse(x, y, CX, CY, RX, RY) ? 1 : 0);
+      // 뺨에 붙은 귀: 귓불 안쪽이 얼굴 가장 바깥선(234/454)보다 안쪽까지 들어옴
+      const ear = fill((x, y) => inEllipse(x, y, CX - RX - 2, CY + 5, 18, 48) || inEllipse(x, y, CX + RX + 2, CY + 5, 18, 48) ? 1 : 0);
+      const groups = model.recipe.geometricSkinRules
+        ? { core, hair: new Float32Array(W * H), extraSkin: ear }
+        : { core: core.map((v, i) => Math.max(v, ear[i])), hair: new Float32Array(W * H) };
+      const a = buildAlpha(groups, roi, face, model.recipe, DEFAULT_POST);
+      // 234/454 수직선보다 4px 안쪽, 코끝 아래 25px(귓불)
+      expect(a[(CY + 40) * W + (CX - RX + 4)]).toBeGreaterThan(0.9);
+      expect(a[(CY + 40) * W + (CX + RX - 5)]).toBeGreaterThan(0.9);
+    });
+  }
+});
